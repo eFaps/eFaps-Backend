@@ -21,6 +21,7 @@ import java.net.URI;
 import java.net.URL;
 import java.security.interfaces.RSAPublicKey;
 import java.text.ParseException;
+import java.util.Date;
 
 import org.apache.commons.lang.StringUtils;
 import org.eclipse.microprofile.config.ConfigProvider;
@@ -36,6 +37,7 @@ import com.nimbusds.jose.proc.JWSAlgorithmFamilyJWSKeySelector;
 import com.nimbusds.jose.proc.SecurityContext;
 import com.nimbusds.jwt.JWTClaimsSet;
 import com.nimbusds.jwt.SignedJWT;
+import com.nimbusds.jwt.util.DateUtils;
 
 import jakarta.annotation.Priority;
 import jakarta.ws.rs.Priorities;
@@ -56,6 +58,8 @@ public class AuthenticationFilter
     private static final Logger LOG = LoggerFactory.getLogger(AuthenticationFilter.class);
     private JWKSource<SecurityContext> jwkSource;
     private String oidcAudience;
+    // maxClockSkew in seconds
+    private int maxClockSkew = 60;
 
     public AuthenticationFilter()
     {
@@ -68,6 +72,10 @@ public class AuthenticationFilter
 
         final var endpointURI = config.getValue("oidc.configEndpoint", URI.class);
         this.oidcAudience = config.getValue("oidc.audience", String.class);
+        final var maxOpt = config.getOptionalValue("oidc.maxClockSkew", Integer.class);
+        if (maxOpt.isPresent()) {
+            this.maxClockSkew = maxOpt.get();
+        }
         LOG.info("Loading oidc from: {}", endpointURI);
 
         final Client client = ClientBuilder.newClient()
@@ -129,6 +137,25 @@ public class AuthenticationFilter
     private boolean verifyClaims(final JWTClaimsSet jwtClaimsSet)
         throws ParseException
     {
+        final Date now = new Date();
+        LOG.debug("Verifying ExpirationTime");
+        final Date exp = jwtClaimsSet.getExpirationTime();
+        if (exp != null) {
+            if (!DateUtils.isAfter(exp, now, maxClockSkew)) {
+                LOG.warn("Authentication rejected due to ExpirationTime: {}", jwtClaimsSet);
+                return false;
+            }
+        }
+
+        LOG.debug("Verifying NotBeforeTimeTime");
+        final Date nbf = jwtClaimsSet.getNotBeforeTime();
+        if (nbf != null) {
+            if (!DateUtils.isBefore(nbf, now, maxClockSkew)) {
+                LOG.warn("Authentication rejected due to NotBeforeTimeTime: {}", jwtClaimsSet);
+                return false;
+            }
+        }
+
         LOG.debug("Verifying Subject claim");
         if (StringUtils.isEmpty(jwtClaimsSet.getSubject())) {
             LOG.warn("Authentication rejected due to missing subject: {}", jwtClaimsSet);
